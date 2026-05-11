@@ -1,12 +1,28 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import './App.css';
 import UploadForm from './components/UploadForm';
 import Results from './components/Results';
 import EvaluationReport from './components/EvaluationReport';
+import BatchResultsSummary from './components/BatchResultsSummary';
 
 function App() {
   const [result, setResult] = useState(null);
+  const [batchResults, setBatchResults] = useState(null);
+  const [activeBatchIndex, setActiveBatchIndex] = useState(0);
   const [view, setView] = useState('analyzer'); // 'analyzer' | 'evaluation'
+
+  const displayedResult = useMemo(() => {
+    if (batchResults?.length) {
+      const entry = batchResults[activeBatchIndex];
+      if (entry?.status === 'ok' && entry.result) return entry.result;
+      return null;
+    }
+    return result;
+  }, [batchResults, activeBatchIndex, result]);
+
+  const handleBatchSelect = (index) => {
+    setActiveBatchIndex(index);
+  };
 
   return (
     <>
@@ -35,9 +51,22 @@ function App() {
         {view === 'analyzer' && (
           <>
             <div className="card">
-              <UploadForm setResult={setResult} />
+              <UploadForm
+                setResult={setResult}
+                setBatchResults={setBatchResults}
+                setActiveBatchIndex={setActiveBatchIndex}
+              />
             </div>
-            {result && <Results result={result} />}
+            {batchResults?.length > 0 && (
+              <div className="card card--flush">
+                <BatchResultsSummary
+                  items={batchResults}
+                  activeIndex={activeBatchIndex}
+                  onSelect={handleBatchSelect}
+                />
+              </div>
+            )}
+            {displayedResult && <Results result={displayedResult} />}
           </>
         )}
 
