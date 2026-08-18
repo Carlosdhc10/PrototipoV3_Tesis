@@ -12,6 +12,7 @@ export default function UploadForm({
   setResult,
   setBatchResults,
   setActiveBatchIndex,
+  onAnalysisComplete,
 }) {
   const [files, setFiles] = useState([]); // [{ file, title }]
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -19,6 +20,7 @@ export default function UploadForm({
   const [progress, setProgress] = useState(0);
   const [statusMsg, setStatusMsg] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const [saveToRepository, setSaveToRepository] = useState(true);
   const fileInputRef = useRef(null);
   const dragDepthRef = useRef(0);
 
@@ -128,11 +130,16 @@ export default function UploadForm({
     try {
       if (files.length === 1) {
         // ── Un solo archivo: usa el endpoint original ─────────────────────
-        setStatusMsg('Subiendo y analizando documento…');
+        setStatusMsg(
+          saveToRepository
+            ? 'Subiendo y analizando documento…'
+            : 'Analizando documento (solo sesión, sin guardar en repositorio)…',
+        );
         const formData = new FormData();
         formData.append('file', files[0].file);
         formData.append('title', files[0].title.trim());
         formData.append('userId', '1');
+        formData.append('persistToRepository', saveToRepository ? 'true' : 'false');
 
         const res = await uploadDocument(formData, {
           onUploadProgress: (evt) => {
@@ -146,13 +153,19 @@ export default function UploadForm({
         if (setBatchResults) setBatchResults(null);
         if (setActiveBatchIndex) setActiveBatchIndex(0);
         setResult(res.data);
+        if (saveToRepository && onAnalysisComplete) onAnalysisComplete();
       } else {
         // ── Múltiples archivos: endpoint batch ────────────────────────────
-        setStatusMsg(`Subiendo ${files.length} documentos…`);
+        setStatusMsg(
+          saveToRepository
+            ? `Subiendo ${files.length} documentos…`
+            : `Analizando ${files.length} documentos (solo sesión, sin guardar)…`,
+        );
         const fileList = files.map((item) => item.file);
         const titleList = files.map((item) => item.title.trim());
 
         const res = await uploadDocumentBatch(fileList, titleList, 1, {
+          persistToRepository: saveToRepository,
           onUploadProgress: (evt) => {
             const pct = evt.total ? Math.round((evt.loaded * 100) / evt.total) : 0;
             setProgress(Math.round(pct * 0.85));
@@ -169,6 +182,7 @@ export default function UploadForm({
           const firstOk = data.findIndex((row) => row.status === 'ok' && row.result);
           setActiveBatchIndex(firstOk >= 0 ? firstOk : 0);
         }
+        if (saveToRepository && onAnalysisComplete) onAnalysisComplete();
       }
 
       // Limpiar formulario tras éxito
@@ -197,6 +211,26 @@ export default function UploadForm({
       </div>
 
       {error && <div className="alert alert--error">{error}</div>}
+
+      <label className="persist-option">
+        <input
+          type="checkbox"
+          className="persist-option__checkbox"
+          checked={saveToRepository}
+          onChange={(e) => setSaveToRepository(e.target.checked)}
+          disabled={isSubmitting}
+        />
+        <span className="persist-option__body">
+          <span className="persist-option__title">
+            Guardar documentos analizados en el repositorio
+          </span>
+          <span className="persist-option__desc">
+            Si esta opción está activada, los documentos analizados se almacenarán en la base de
+            datos y podrán utilizarse como referencia en futuros análisis. Si está desactivada, los
+            documentos solo serán analizados durante la sesión actual y no se almacenarán.
+          </span>
+        </span>
+      </label>
 
       {/* ── Zona de selección y soltar ───────────────────────────────── */}
       <div

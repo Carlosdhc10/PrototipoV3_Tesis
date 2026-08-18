@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { AnalysisService } from '../analysis/analysis.service';
 import { StylometryService } from '../analysis/stylometry.service';
+import { DocumentAnalysisService } from './document-analysis.service';
 
 // ─────────────────────────────────────────────
 // TIPOS PÚBLICOS
@@ -16,59 +16,65 @@ export type DocumentMetric = {
   anomaliesDetected: number;
   sourcesFound: number;
   semanticServiceStatus: 'ok' | 'degraded';
+  detectedAsSimilar: boolean;
+  riskLevel: 'alto' | 'medio' | 'bajo';
+  systemClassification: 'similar' | 'no_similar';
+  analyzedAt: string;
 };
 
 export type PrecisionRecallMetrics = {
-  /** Umbral usado para considerar un documento como "similar" */
   similarityThreshold: number;
-  /** Documentos marcados como similares por el sistema */
   detectedAsSimilar: number;
-  /** Total de documentos analizados */
   totalDocuments: number;
-  /** Pares de documentos con alta similitud encontrados */
   highSimilarityPairs: number;
-  /** Precisión del sistema (0-100) */
   precision: number;
-  /** Recall del sistema (0-100) */
   recall: number;
-  /** F1 Score — balance entre precisión y recall (0-100) */
   f1Score: number;
 };
 
 export type StylometryMetrics = {
-  /** Total de documentos con análisis estilométrico */
   totalAnalyzed: number;
-  /** Documentos con al menos una anomalía detectada */
   withAnomalies: number;
-  /** Tasa de detección de anomalías (0-100) */
   anomalyDetectionRate: number;
-  /** Promedio de consistencia interna entre todos los documentos */
   avgConsistencyScore: number;
-  /** Pares de documentos con alta similitud de autoría */
   highAuthorshipMatches: number;
 };
 
 export type PerformanceMetrics = {
-  /** Tiempo promedio de análisis por documento (ms) */
   avgProcessingTimeMs: number;
-  /** Tiempo mínimo registrado (ms) */
   minProcessingTimeMs: number;
-  /** Tiempo máximo registrado (ms) */
   maxProcessingTimeMs: number;
-  /** Total de documentos procesados */
   totalDocumentsProcessed: number;
-  /** Documentos donde el servicio IA estuvo degradado */
   degradedServiceCount: number;
 };
 
 export type EvaluationReport = {
   generatedAt: string;
   totalDocumentsInDB: number;
+  documentsWithMetrics: number;
+  documentsPendingMetrics: number;
+  lastAnalysisAt: string | null;
+  dataSource: 'stored';
   precisionRecall: PrecisionRecallMetrics;
   stylometry: StylometryMetrics;
   performance: PerformanceMetrics;
   perDocument: DocumentMetric[];
   summary: string;
+};
+
+export type EvaluationProgress = {
+  status: 'idle' | 'running' | 'completed' | 'error';
+  startedAt: string | null;
+  finishedAt: string | null;
+  totalDocuments: number;
+  processedDocuments: number;
+  currentDocumentId: number | null;
+  currentDocumentTitle: string | null;
+  lastCompletedTitle: string | null;
+  elapsedMs: number;
+  message: string;
+  error: string | null;
+  recentLogs: string[];
 };
 
 // ─────────────────────────────────────────────
@@ -79,68 +85,107 @@ export type EvaluationReport = {
 export class EvaluationService {
   private readonly logger = new Logger(EvaluationService.name);
 
-  // Umbral a partir del cual se considera que dos documentos son similares
   private readonly SIMILARITY_THRESHOLD = 40;
-
-  // Umbral de autoría alta
   private readonly AUTHORSHIP_THRESHOLD = 70;
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly analysisService: AnalysisService,
     private readonly stylometryService: StylometryService,
+    private readonly documentAnalysisService: DocumentAnalysisService,
   ) {}
 
-  // ── MÉTODO PRINCIPAL ──────────────────────
+  getProgress(): EvaluationProgress {
+    return {
+      status: 'idle',
+      startedAt: null,
+      finishedAt: null,
+      totalDocuments: 0,
+      processedDocuments: 0,
+      currentDocumentId: null,
+      currentDocumentTitle: null,
+      lastCompletedTitle: null,
+      elapsedMs: 0,
+      message:
+        'El reporte usa métricas guardadas al subir documentos. No hay proceso en curso.',
+      error: null,
+      recentLogs: [],
+    };
+  }
 
+  /**
+   * Arma el reporte leyendo métricas ya guardadas (instantáneo).
+   * Las métricas se actualizan cada vez que se sube/analiza un PDF.
+   */
   async generateReport(): Promise<EvaluationReport> {
-    this.logger.log('Iniciando generación de reporte de evaluación...');
+    this.logger.log('Generando reporte desde métricas almacenadas…');
 
-    const documents = await this.prisma.document.findMany();
+    const [totalDocumentsInDB, snapshots] = await Promise.all([
+      this.prisma.document.count(),
+      this.documentAnalysisService.findAllWithDocuments(),
+    ]);
 
-    if (documents.length === 0) {
-      return this.emptyReport();
+    const documentsWithMetrics = snapshots.length;
+    const documentsPendingMetrics = Math.max(
+      0,
+      totalDocumentsInDB - documentsWithMetrics,
+    );
+
+    const lastAnalysisAt =
+      snapshots.length > 0
+        ? snapshots.reduce((latest, row) =>
+            row.analyzedAt > latest ? row.analyzedAt : latest,
+          snapshots[0].analyzedAt).toISOString()
+        : null;
+
+    if (documentsWithMetrics === 0) {
+      return this.emptyReport(totalDocumentsInDB, documentsPendingMetrics);
     }
 
-    const perDocument: DocumentMetric[] = [];
+    const perDocument: DocumentMetric[] = snapshots.map((row) => ({
+      documentId: row.documentId,
+      title: row.document.title,
+      processingTimeMs: row.processingTimeMs,
+      overallSimilarity: row.overallSimilarity,
+      consistencyScore: row.consistencyScore,
+      anomaliesDetected: row.anomaliesDetected,
+      sourcesFound: row.sourcesFound,
+      semanticServiceStatus: row.semanticServiceStatus as 'ok' | 'degraded',
+      detectedAsSimilar: row.detectedAsSimilar,
+      riskLevel: row.riskLevel as DocumentMetric['riskLevel'],
+      systemClassification: row.systemClassification as DocumentMetric['systemClassification'],
+      analyzedAt: row.analyzedAt.toISOString(),
+    }));
 
-    // Analizar cada documento y recolectar métricas
-    for (const doc of documents) {
-      try {
-        this.logger.log(`Analizando documento ${doc.id}: ${doc.title}`);
-        const startTime = Date.now();
+    const documentsForStylometry = snapshots.map((row) => ({
+      id: row.document.id,
+      title: row.document.title,
+      content: row.document.content,
+    }));
 
-        const result = await this.analysisService.analyzeDocument(doc.id);
-        const processingTimeMs = Date.now() - startTime;
-
-        perDocument.push({
-          documentId: doc.id,
-          title: doc.title,
-          processingTimeMs,
-          overallSimilarity: result.overallSimilarity,
-          consistencyScore: result.stylometry.consistencyScore,
-          anomaliesDetected: result.stylometry.anomalies.length,
-          sourcesFound: result.summary.length,
-          semanticServiceStatus: result.semanticServiceStatus,
-        });
-
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        this.logger.warn(`Error analizando documento ${doc.id}: ${msg}`);
-      }
-    }
-
-    // Calcular métricas agregadas
     const precisionRecall = this.calculatePrecisionRecall(perDocument);
-    const stylometry = this.calculateStylometryMetrics(perDocument, documents);
+    const stylometry = this.calculateStylometryMetrics(
+      perDocument,
+      documentsForStylometry,
+    );
     const performance = this.calculatePerformanceMetrics(perDocument);
-    const summary = this.buildSummary(precisionRecall, stylometry, performance);
+    const summary = this.buildSummary(
+      precisionRecall,
+      stylometry,
+      performance,
+      documentsPendingMetrics,
+    );
 
-    this.logger.log('Reporte de evaluación generado exitosamente.');
+    this.logger.log(
+      `Reporte listo — ${documentsWithMetrics} documento(s) con métricas guardadas.`,
+    );
 
     return {
       generatedAt: new Date().toISOString(),
-      totalDocumentsInDB: documents.length,
+      totalDocumentsInDB,
+      documentsWithMetrics,
+      documentsPendingMetrics,
+      lastAnalysisAt,
+      dataSource: 'stored',
       precisionRecall,
       stylometry,
       performance,
@@ -149,37 +194,21 @@ export class EvaluationService {
     };
   }
 
-  // ── MÉTRICAS DE PRECISIÓN Y RECALL ────────
-
   private calculatePrecisionRecall(
     metrics: DocumentMetric[],
   ): PrecisionRecallMetrics {
     const totalDocuments = metrics.length;
+    const detectedAsSimilar = metrics.filter((m) => m.detectedAsSimilar).length;
+    const highSimilarityPairs = detectedAsSimilar;
 
-    // Documentos que el sistema marcó como similares a alguna fuente
-    const detectedAsSimilar = metrics.filter(
-      (m) => m.overallSimilarity >= this.SIMILARITY_THRESHOLD,
-    ).length;
-
-    // Pares con alta similitud (similitud >= umbral entre cualquier par)
-    const highSimilarityPairs = metrics.filter(
-      (m) => m.overallSimilarity >= this.SIMILARITY_THRESHOLD && m.sourcesFound > 0,
-    ).length;
-
-    // Precisión: de los detectados como similares, ¿cuántos tienen fuentes reales?
-    const precision = detectedAsSimilar > 0
-      ? (highSimilarityPairs / detectedAsSimilar) * 100
-      : 0;
-
-    // Recall: de todos los documentos, ¿cuántos similares encontró?
-    const recall = totalDocuments > 0
-      ? (highSimilarityPairs / totalDocuments) * 100
-      : 0;
-
-    // F1: media armónica de precisión y recall
-    const f1Score = precision + recall > 0
-      ? (2 * precision * recall) / (precision + recall)
-      : 0;
+    const precision =
+      detectedAsSimilar > 0 ? (highSimilarityPairs / detectedAsSimilar) * 100 : 0;
+    const recall =
+      totalDocuments > 0 ? (highSimilarityPairs / totalDocuments) * 100 : 0;
+    const f1Score =
+      precision + recall > 0
+        ? (2 * precision * recall) / (precision + recall)
+        : 0;
 
     return {
       similarityThreshold: this.SIMILARITY_THRESHOLD,
@@ -192,34 +221,32 @@ export class EvaluationService {
     };
   }
 
-  // ── MÉTRICAS DE ESTILOMETRÍA ──────────────
-
   private calculateStylometryMetrics(
     metrics: DocumentMetric[],
     documents: { id: number; title: string; content: string | null }[],
   ): StylometryMetrics {
     const totalAnalyzed = metrics.length;
+    const withAnomalies = metrics.filter((m) => m.anomaliesDetected > 0).length;
+    const anomalyDetectionRate =
+      totalAnalyzed > 0 ? (withAnomalies / totalAnalyzed) * 100 : 0;
+    const avgConsistencyScore =
+      totalAnalyzed > 0
+        ? metrics.reduce((acc, m) => acc + m.consistencyScore, 0) / totalAnalyzed
+        : 0;
 
-    const withAnomalies = metrics.filter(
-      (m) => m.anomaliesDetected > 0,
-    ).length;
-
-    const anomalyDetectionRate = totalAnalyzed > 0
-      ? (withAnomalies / totalAnalyzed) * 100
-      : 0;
-
-    const avgConsistencyScore = totalAnalyzed > 0
-      ? metrics.reduce((acc, m) => acc + m.consistencyScore, 0) / totalAnalyzed
-      : 0;
-
-    // Contar pares con alta similitud de autoría
     let highAuthorshipMatches = 0;
-    const validDocs = documents.filter((d) => d.content && d.content.trim().length > 100);
+    const validDocs = documents.filter(
+      (d) => d.content && d.content.trim().length > 100,
+    );
 
     for (let i = 0; i < validDocs.length; i++) {
       for (let j = i + 1; j < validDocs.length; j++) {
-        const profileA = this.stylometryService.extractProfile(validDocs[i].content!);
-        const profileB = this.stylometryService.extractProfile(validDocs[j].content!);
+        const profileA = this.stylometryService.extractProfile(
+          validDocs[i].content!,
+        );
+        const profileB = this.stylometryService.extractProfile(
+          validDocs[j].content!,
+        );
         const score = this.stylometryService.compareProfiles(profileA, profileB);
         if (score >= this.AUTHORSHIP_THRESHOLD) {
           highAuthorshipMatches++;
@@ -236,8 +263,6 @@ export class EvaluationService {
     };
   }
 
-  // ── MÉTRICAS DE RENDIMIENTO ───────────────
-
   private calculatePerformanceMetrics(
     metrics: DocumentMetric[],
   ): PerformanceMetrics {
@@ -252,47 +277,57 @@ export class EvaluationService {
     }
 
     const times = metrics.map((m) => m.processingTimeMs);
-    const avgProcessingTimeMs = times.reduce((a, b) => a + b, 0) / times.length;
-    const minProcessingTimeMs = Math.min(...times);
-    const maxProcessingTimeMs = Math.max(...times);
-    const degradedServiceCount = metrics.filter(
-      (m) => m.semanticServiceStatus === 'degraded',
-    ).length;
-
     return {
-      avgProcessingTimeMs: this.round(avgProcessingTimeMs),
-      minProcessingTimeMs,
-      maxProcessingTimeMs,
+      avgProcessingTimeMs: this.round(
+        times.reduce((a, b) => a + b, 0) / times.length,
+      ),
+      minProcessingTimeMs: Math.min(...times),
+      maxProcessingTimeMs: Math.max(...times),
       totalDocumentsProcessed: metrics.length,
-      degradedServiceCount,
+      degradedServiceCount: metrics.filter(
+        (m) => m.semanticServiceStatus === 'degraded',
+      ).length,
     };
   }
-
-  // ── RESUMEN TEXTUAL ───────────────────────
 
   private buildSummary(
     pr: PrecisionRecallMetrics,
     sty: StylometryMetrics,
     perf: PerformanceMetrics,
+    pendingMetrics: number,
   ): string {
+    const pendingNote =
+      pendingMetrics > 0
+        ? ` Hay ${pendingMetrics} documento(s) en la BD sin métricas guardadas; analízalos subiéndolos desde el analizador.`
+        : '';
+
     return (
-      `El sistema procesó ${perf.totalDocumentsProcessed} documento(s) con un tiempo promedio de ` +
-      `${perf.avgProcessingTimeMs}ms por documento. ` +
-      `La precisión del sistema fue de ${pr.precision}%, el recall de ${pr.recall}% ` +
-      `y el F1 Score de ${pr.f1Score}%, utilizando un umbral de similitud del ${pr.similarityThreshold}%. ` +
-      `El análisis estilométrico detectó anomalías de autoría en ${sty.withAnomalies} de ${sty.totalAnalyzed} ` +
-      `documento(s) (${sty.anomalyDetectionRate}%), con una consistencia interna promedio de ` +
-      `${sty.avgConsistencyScore}%. Se identificaron ${sty.highAuthorshipMatches} par(es) de documentos ` +
-      `con alta similitud estilométrica de autoría.`
+      `Reporte basado en ${perf.totalDocumentsProcessed} análisis guardado(s). ` +
+      `Precisión ${pr.precision}%, recall ${pr.recall}%, F1 ${pr.f1Score}% ` +
+      `(umbral ${pr.similarityThreshold}%). ` +
+      `Tiempo promedio de análisis al subir: ${perf.avgProcessingTimeMs}ms. ` +
+      `Estilometría: ${sty.withAnomalies}/${sty.totalAnalyzed} con anomalías (${sty.anomalyDetectionRate}%).` +
+      pendingNote
     );
   }
 
-  // ── REPORTE VACÍO ─────────────────────────
+  private emptyReport(
+    totalDocumentsInDB: number,
+    documentsPendingMetrics: number,
+  ): EvaluationReport {
+    const summary =
+      totalDocumentsInDB === 0
+        ? 'No hay documentos en la base de datos. Sube PDFs desde el analizador para poblar el dashboard.'
+        : `Hay ${totalDocumentsInDB} documento(s) en la BD pero ninguno con métricas guardadas. ` +
+          'Sube o re-analiza documentos desde el analizador; las métricas se guardarán automáticamente.';
 
-  private emptyReport(): EvaluationReport {
     return {
       generatedAt: new Date().toISOString(),
-      totalDocumentsInDB: 0,
+      totalDocumentsInDB,
+      documentsWithMetrics: 0,
+      documentsPendingMetrics,
+      lastAnalysisAt: null,
+      dataSource: 'stored',
       precisionRecall: {
         similarityThreshold: this.SIMILARITY_THRESHOLD,
         detectedAsSimilar: 0,
@@ -317,7 +352,7 @@ export class EvaluationService {
         degradedServiceCount: 0,
       },
       perDocument: [],
-      summary: 'No hay documentos en la base de datos para evaluar.',
+      summary,
     };
   }
 

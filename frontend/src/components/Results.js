@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import HighlightText from './HighlightText';
+import GradeSuggestion from './GradeSuggestion';
 import { buildSourceColorMap } from '../utils/sourcePalette';
 
 export default function Results({ result }) {
@@ -482,6 +483,8 @@ export default function Results({ result }) {
           </div>
         </aside>
       </div>
+
+      <GradeSuggestion similarityPercent={total} />
     </section>
   );
 }

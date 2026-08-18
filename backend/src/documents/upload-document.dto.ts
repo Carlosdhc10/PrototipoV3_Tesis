@@ -1,5 +1,14 @@
 import { Transform } from 'class-transformer';
-import { IsInt, IsNotEmpty, IsString, MaxLength, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
+import { parsePersistToRepository } from './persist-options.util';
 
 export class UploadDocumentDto {
   @Transform(({ value }) => Number(value))
@@ -11,4 +20,10 @@ export class UploadDocumentDto {
   @IsNotEmpty()
   @MaxLength(180)
   title: string;
+
+  /** Por defecto true — mantiene compatibilidad con el comportamiento anterior. */
+  @IsOptional()
+  @Transform(({ value }) => parsePersistToRepository(value))
+  @IsBoolean()
+  persistToRepository?: boolean;
 }

@@ -4,12 +4,18 @@ import UploadForm from './components/UploadForm';
 import Results from './components/Results';
 import EvaluationReport from './components/EvaluationReport';
 import BatchResultsSummary from './components/BatchResultsSummary';
+import BatchGradeEvaluation from './components/BatchGradeEvaluation';
 
 function App() {
   const [result, setResult] = useState(null);
   const [batchResults, setBatchResults] = useState(null);
   const [activeBatchIndex, setActiveBatchIndex] = useState(0);
   const [view, setView] = useState('analyzer'); // 'analyzer' | 'evaluation'
+  const [evaluationRefreshKey, setEvaluationRefreshKey] = useState(0);
+
+  const bumpEvaluationDashboard = () => {
+    setEvaluationRefreshKey((k) => k + 1);
+  };
 
   const displayedResult = useMemo(() => {
     if (batchResults?.length) {
@@ -55,6 +61,7 @@ function App() {
                 setResult={setResult}
                 setBatchResults={setBatchResults}
                 setActiveBatchIndex={setActiveBatchIndex}
+                onAnalysisComplete={bumpEvaluationDashboard}
               />
             </div>
             {batchResults?.length > 0 && (
@@ -67,10 +74,17 @@ function App() {
               </div>
             )}
             {displayedResult && <Results result={displayedResult} />}
+            {batchResults?.length > 0 && (
+              <div className="card card--flush">
+                <BatchGradeEvaluation items={batchResults} />
+              </div>
+            )}
           </>
         )}
 
-        {view === 'evaluation' && <EvaluationReport />}
+        {view === 'evaluation' && (
+          <EvaluationReport refreshKey={evaluationRefreshKey} />
+        )}
       </div>
     </>
   );

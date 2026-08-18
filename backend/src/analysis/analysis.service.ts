@@ -147,10 +147,10 @@ export class AnalysisService {
     });
 
     // ── 2. Fuentes web ────────────────────────────────────────────────────────
-    // Se usa el fragmento central del texto (evita encabezados institucionales)
-    const representativeText = this.extractRepresentativeText(targetText);
-    const webDocuments =
-      await this.webSourceService.searchRelevantSources(representativeText);
+    const webDocuments = await this.webSourceService.searchRelevantSources(
+      targetText,
+      { title: targetDocument.title },
+    );
 
     this.logger.log(
       `Fuentes encontradas — internas: ${internalDocuments.length}, web: ${webDocuments.length}`,

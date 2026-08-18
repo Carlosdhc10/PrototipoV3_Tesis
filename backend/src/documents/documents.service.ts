@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { type Document as PrismaDocument } from '@prisma/client';
+import { unlink } from 'fs/promises';
 import { PrismaService } from '../prisma/prisma.service';
 import { extractTextFromPDF } from './pdf.service';
 
@@ -36,5 +37,24 @@ export class DocumentsService {
         content: text,
       },
     });
+  }
+
+  /**
+   * Elimina un documento creado solo para análisis en sesión (sin repositorio).
+   * También borra el PDF temporal en disco.
+   */
+  async discardEphemeralDocument(
+    documentId: number,
+    filePath: string,
+  ): Promise<void> {
+    await this.prisma.document.delete({ where: { id: documentId } });
+
+    if (filePath) {
+      try {
+        await unlink(filePath);
+      } catch {
+        // El archivo pudo haber sido movido o eliminado previamente.
+      }
+    }
   }
 }

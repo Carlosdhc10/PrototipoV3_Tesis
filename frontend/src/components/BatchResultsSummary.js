@@ -1,13 +1,5 @@
 import React from 'react';
-
-function similarityFromEntry(entry) {
-  if (!entry?.result) return null;
-  const r = entry.result;
-  if (typeof r.overallSimilarity === 'number') return r.overallSimilarity;
-  const sum = r.summary || [];
-  if (!sum.length) return 0;
-  return sum.reduce((acc, doc) => acc + doc.similarity, 0) / sum.length;
-}
+import { getSimilarityFromBatchEntry } from '../utils/batchAnalysis';
 
 function levelClass(value) {
   if (value >= 80) return 'batch-sim batch-sim--high';
@@ -47,7 +39,7 @@ export default function BatchResultsSummary({
           </thead>
           <tbody>
             {items.map((entry, idx) => {
-              const sim = similarityFromEntry(entry);
+              const sim = getSimilarityFromBatchEntry(entry);
               const isActive = idx === activeIndex;
               const clickable = entry.status === 'ok' && entry.result;
 

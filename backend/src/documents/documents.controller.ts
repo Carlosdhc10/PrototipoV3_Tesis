@@ -8,35 +8,23 @@ import {
   Body,
 } from '@nestjs/common';
 import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
-import { DocumentsService } from './documents.service';
 import { UploadDocumentDto } from './upload-document.dto';
-import {
-  AnalysisService,
-  type AnalysisResponse,
-} from '../analysis/analysis.service';
+import type { AnalysisResponse } from '../analysis/analysis.service';
+import { DocumentUploadPipeline } from './document-upload.pipeline';
+import { parsePersistToRepository } from './persist-options.util';
+import type { BatchAnalysisResult } from './batch-analysis.types';
 
-export type BatchAnalysisResult = {
-  index: number;
-  fileName: string;
-  title: string;
-  status: 'ok' | 'error';
-  result?: AnalysisResponse;
-  error?: string;
-};
+export type { BatchAnalysisResult } from './batch-analysis.types';
 
 @Controller('documents')
 export class DocumentsController {
-  constructor(
-    private readonly documentsService: DocumentsService,
-    private readonly analysisService: AnalysisService,
-  ) {}
+  constructor(private readonly uploadPipeline: DocumentUploadPipeline) {}
 
-  // ── Endpoint existente: 1 solo archivo ────────────────────────────────────
   @Post('upload')
   @UseInterceptors(
     FileInterceptor('file', {
       dest: './uploads',
-      limits: { fileSize: 10_000_000 }, // 10 MB
+      limits: { fileSize: 10_000_000 },
     }),
   )
   async uploadFile(
@@ -47,34 +35,34 @@ export class DocumentsController {
       throw new BadRequestException('El titulo es obligatorio');
     }
 
-    const { userId, title } = body;
-    const savedDocument = await this.documentsService.saveDocument(
+    return this.uploadPipeline.uploadAnalyzeAndMaybePersist(
       file,
-      userId,
-      title.trim(),
+      body.userId,
+      body.title.trim(),
+      parsePersistToRepository(body.persistToRepository ?? true),
     );
-
-    return this.analysisService.analyzeDocument(savedDocument.id);
   }
 
-  // ── Endpoint nuevo: hasta 10 archivos ────────────────────────────────────
-  // Recibe: files[] (campo "files"), userId, titles (JSON array de strings)
   @Post('upload-batch')
   @UseInterceptors(
     FilesInterceptor('files', 10, {
       dest: './uploads',
-      limits: { fileSize: 10_000_000 }, // 10 MB por archivo
+      limits: { fileSize: 10_000_000 },
     }),
   )
   async uploadBatch(
     @UploadedFiles() files: Express.Multer.File[],
-    @Body() body: { userId: string; titles: string },
+    @Body()
+    body: {
+      userId: string;
+      titles: string;
+      persistToRepository?: string;
+    },
   ): Promise<BatchAnalysisResult[]> {
     if (!files || files.length === 0) {
       throw new BadRequestException('Debes enviar al menos un archivo PDF');
     }
 
-    // titles viene como JSON string desde el FormData
     let titles: string[] = [];
     try {
       titles = JSON.parse(body.titles || '[]');
@@ -95,52 +83,21 @@ export class DocumentsController {
       throw new BadRequestException('userId inválido');
     }
 
-    // Procesar todos en paralelo — cada uno devuelve ok o error sin romper los demás
-    const results = await Promise.allSettled(
-      files.map(async (file, index) => {
-        const title = (titles[index] || '').trim();
-        if (!title) {
-          throw new Error(`El título del archivo ${index + 1} es obligatorio`);
-        }
-
-        const savedDocument = await this.documentsService.saveDocument(
-          file,
-          userId,
-          title,
+    const normalizedTitles = titles.map((t, i) => {
+      const trimmed = (t || '').trim();
+      if (!trimmed) {
+        throw new BadRequestException(
+          `El título del archivo ${i + 1} es obligatorio`,
         );
-
-        const analysis = await this.analysisService.analyzeDocument(
-          savedDocument.id,
-        );
-        return { file, title, analysis };
-      }),
-    );
-
-    return results.map((result, index) => {
-      const fileName = files[index]?.originalname || `archivo-${index + 1}`;
-      const title = (titles[index] || '').trim() || fileName;
-
-      if (result.status === 'fulfilled') {
-        return {
-          index,
-          fileName,
-          title,
-          status: 'ok' as const,
-          result: result.value.analysis,
-        };
-      } else {
-        const msg =
-          result.reason instanceof Error
-            ? result.reason.message
-            : String(result.reason);
-        return {
-          index,
-          fileName,
-          title,
-          status: 'error' as const,
-          error: msg,
-        };
       }
+      return trimmed;
     });
+
+    return this.uploadPipeline.uploadBatchAnalyzeAndMaybePersist(
+      files,
+      userId,
+      normalizedTitles,
+      parsePersistToRepository(body.persistToRepository),
+    );
   }
 }

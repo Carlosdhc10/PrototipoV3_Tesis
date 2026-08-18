@@ -31,5 +31,25 @@ model Document {
   userId    Int
   createdAt DateTime @default(now())
 
-  user User @relation(fields: [userId], references: [id])
+  user     User              @relation(fields: [userId], references: [id])
+  analysis DocumentAnalysis?
+}
+
+/// Métricas de evaluación guardadas al analizar cada documento (no se recalculan en el reporte).
+model DocumentAnalysis {
+  id                   Int      @id @default(autoincrement())
+  documentId           Int      @unique
+  overallSimilarity    Float
+  consistencyScore     Float
+  anomaliesDetected    Int
+  sourcesFound         Int
+  processingTimeMs     Int
+  semanticServiceStatus String
+  detectedAsSimilar    Boolean
+  riskLevel            String
+  systemClassification String
+  analyzedAt           DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
 }
